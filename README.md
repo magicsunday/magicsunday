@@ -3,12 +3,12 @@
     <img alt="Family history, visualized. Interactive charts and tools for webtrees." src="assets/banner-light.svg" width="100%">
 </picture>
 
-I build open-source tools for **family history research**. Most of them are interactive
+I build open-source tools for **family history research**. The main ones are interactive
 chart modules for [webtrees](https://www.webtrees.net), the free web-based genealogy
-application, plus the libraries that sit underneath them.
+application. Around them sit the libraries and tools that support them.
 
-Everything is plain SVG and [D3.js](https://d3js.org) in the browser, with typed PHP on the
-server. Charts zoom, export and reach many generations.
+The chart modules draw plain SVG with [D3.js](https://d3js.org) in the browser. The fan chart
+zooms and exports, and the pedigree and descendants charts reach many generations.
 
 <br>
 
