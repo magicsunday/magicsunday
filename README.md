@@ -94,7 +94,6 @@ composer require magicsunday/webtrees-statistics --update-no-dev
 I live in Leipzig and work on TYPO3 projects at [Netresearch](https://www.netresearch.de).
 Issues and pull requests are welcome, the
 [contributing guide](https://github.com/magicsunday/.github/blob/main/CONTRIBUTING.md) covers the details.
-More at [ricosonntag.de](https://www.ricosonntag.de).
 
 <details>
     <summary>GitHub activity</summary>
