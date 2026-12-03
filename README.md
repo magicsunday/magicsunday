@@ -84,7 +84,8 @@ composer require magicsunday/webtrees-statistics --update-no-dev
 | [gedcom-parser](https://github.com/magicsunday/gedcom-parser) | Streaming GEDCOM 5.5.1 and 7.0 parser with a fully typed model. |
 | [imagemeta](https://github.com/magicsunday/imagemeta) | Read-only EXIF, XMP, IPTC and QuickTime metadata for photos and videos. |
 | [photo-renamer](https://github.com/magicsunday/photo-renamer) | Renames and deduplicates photos by metadata and perceptual hash. |
-| [jsonmapper](https://github.com/magicsunday/jsonmapper) and [xmlmapper](https://github.com/magicsunday/xmlmapper) | Map JSON and XML to typed PHP objects. |
+| [jsonmapper](https://github.com/magicsunday/jsonmapper) | Maps JSON to typed PHP objects. |
+| [xmlmapper](https://github.com/magicsunday/xmlmapper) | Maps PHP objects to XML. |
 | [typo3-migration-analyzer](https://github.com/magicsunday/typo3-migration-analyzer) | Generates missing TYPO3 Extension Scanner matcher configs. |
 
 <br>
