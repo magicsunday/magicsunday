@@ -1,30 +1,57 @@
-# Visit https://github.com/lowlighter/metrics/blob/master/action.yml for full reference
-name: Metrics
+name: Activity
 
+# The README charts are drawn from the public contribution graph and the API, so
+# they are rendered every day. A pull request that touches the renderer runs the
+# tests and one dry render, and never publishes.
 on:
-    # Schedule daily updates
-    schedule: [{cron: "0 0 * * *"}]
-    # Manual runs only; a `push: {branches: [main]}` trigger was removed
-    # deliberately. This workflow now lands its own commit on `main` via a
-    # merged pull request, so a push trigger on `main` would make every merge
-    # re-fire the workflow against a render that already reflects that merge,
-    # producing another commit and another self-triggered run without end.
+    schedule:
+        - cron: '0 0 * * *'
     workflow_dispatch:
+    pull_request:
+        branches: [main]
+        paths:
+            - 'scripts/**'
+            - 'tests/**'
+            - '.github/workflows/activity.yml'
 
-# One in-flight render/PR/merge cycle at a time; a second cron or manual run
-# must not open a competing pull request against the same working branch.
+permissions:
+    contents: read
+
+# One in-flight render, pull request and merge cycle at a time. A second cron or
+# manual run must not open a competing pull request against the same working
+# branch. A pull request of the renderer has a group of its own.
 concurrency:
-    group: ${{ github.workflow }}
-    cancel-in-progress: false
+    group: ${{ github.event_name == 'pull_request' && format('activity-pr-{0}', github.event.pull_request.number) || 'activity' }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-    github-metrics:
+    test:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+
+        steps:
+            - name: Check out the repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Run the tests
+              run: python3 -m unittest discover -s tests
+
+            - name: Render the charts once
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: python3 scripts/activity.py --out "${RUNNER_TEMP}/activity"
+
+    render:
+        # Only the schedule and a manual run publish.
+        if: github.event_name != 'pull_request'
+        needs: test
         runs-on: ubuntu-latest
         # A stuck check must not starve every later scheduled run behind the
-        # `cancel-in-progress: false` concurrency group below. Margin above
-        # the render step's observed ~11 minutes, since the required checks
-        # this waits on run inside that same budget.
-        timeout-minutes: 45
+        # `cancel-in-progress: false` concurrency group above. The margin covers
+        # the required checks that the merge step waits on.
+        timeout-minutes: 30
 
         # Every privileged call in this job authenticates with
         # secrets.METRICS_TOKEN (a PAT), not GITHUB_TOKEN, so it needs no
@@ -45,72 +72,63 @@ jobs:
                   # This repo deletes a PR's head branch automatically after
                   # every merge (delete_branch_on_merge, repo-wide, independent
                   # of any CLI flag), so METRICS_BRANCH is gone again on every
-                  # cycle after the first successful merge. The metrics action's
-                  # own branch bootstrap does not cover this: in plain `commit`
-                  # output mode (the default, used below) its fallback lookup
-                  # queries committer.branch, which equals committer.head here —
-                  # the same missing ref — so it throws instead of creating one.
-                  # Recreate the branch from main's current tip whenever it is
-                  # absent, before the render step needs it to exist.
+                  # cycle after the first successful merge. Recreate it from
+                  # main's current tip whenever it is absent, before the render
+                  # needs it to exist.
                   if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${METRICS_BRANCH}" >/dev/null 2>&1; then
                       main_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
                       gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/heads/${METRICS_BRANCH}" -f sha="${main_sha}" >/dev/null
                   fi
 
-            - uses: lowlighter/metrics@65836723097537a54cd8eb90f61839426b4266b6 # v3.34
+            - name: Check out the working branch
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  # Your GitHub token. secrets.METRICS_TOKEN must be a classic
-                  # PAT with `repo` scope: this job also uses it for gh pr
-                  # create/checks/merge below, which need pull-request write
-                  # access that a stats-only read token would not carry.
-                  token: ${{ secrets.METRICS_TOKEN }}
-                  committer_token: ${{ secrets.METRICS_TOKEN }}
-                  committer_branch: ${{ env.METRICS_BRANCH }}
-                  # The DCO check inspects this commit before merge. The
-                  # trailer must match the actual author/committer email the
-                  # Contents API stamps for METRICS_TOKEN's account, which
-                  # this workflow cannot see or control (no committer_email
-                  # input exists) — verify after the first real run that DCO
-                  # actually passes, and adjust the address here if not; see
-                  # GH-4 for that follow-up.
-                  committer_message: |-
-                      Update GitHub metrics image
+                  ref: ${{ env.METRICS_BRANCH }}
+                  persist-credentials: false
 
-                      Signed-off-by: Rico Sonntag <mail@ricosonntag.de>
+            - name: Render the charts
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: python3 scripts/activity.py --out assets
 
-                  # Options
-                  user: magicsunday
-                  template: classic
-                  base: header, activity, community, repositories, metadata
-                  config_timezone: Europe/Berlin
-                  # Render the card at ~960px in a two-column layout so it fills the
-                  # profile width instead of the narrow 480px single column.
-                  config_display: large
-                  plugin_introduction: yes
-                  plugin_introduction_title: yes
-                  plugin_isocalendar: yes
-                  plugin_isocalendar_duration: full-year
-                  plugin_languages: yes
-                  plugin_languages_categories: markup, programming
-                  plugin_languages_colors: github
-                  plugin_languages_limit: 8
-                  plugin_languages_recent_categories: markup, programming
-                  plugin_languages_recent_days: 14
-                  plugin_languages_recent_load: 300
-                  plugin_languages_sections: most-used
-                  plugin_languages_threshold: 0%
-                  # The lines plugin is intentionally omitted: its commit-diff query
-                  # fails with an "Unexpected error" and the classic lines.ejs partial
-                  # does not guard the error case, so it reads `sections` off the error
-                  # object and crashes the entire render.
-                  plugin_notable: yes
-                  plugin_notable_repositories: yes
-                  plugin_stackoverflow: yes
-                  plugin_stackoverflow_limit: 2
-                  plugin_stackoverflow_lines: 2
-                  plugin_stackoverflow_lines_snippet: 2
-                  plugin_stackoverflow_sections: answers-top, questions-recent
-                  plugin_stackoverflow_user: 1111654
+            - name: Commit the charts
+              env:
+                  GH_TOKEN: ${{ secrets.METRICS_TOKEN }}
+              run: |
+                  set -euo pipefail
+
+                  if [[ -z "$(git status --porcelain -- assets)" ]]; then
+                      echo "::notice::The charts did not change."
+                      exit 0
+                  fi
+
+                  # The default branch requires verified signatures and a pull
+                  # request is not mergeable while one of its commits is
+                  # unsigned. A commit that the GraphQL mutation creates is
+                  # signed by GitHub, a commit pushed from the runner is not.
+                  # The file contents go through files, because a base64 chart
+                  # is too large for an argument of jq.
+                  additions="${RUNNER_TEMP}/additions.jsonl"
+                  : > "${additions}"
+                  for chart in assets/activity-*.svg; do
+                      base64 -w0 "${chart}" > "${RUNNER_TEMP}/chart.base64"
+                      jq -n --arg path "${chart}" --rawfile contents "${RUNNER_TEMP}/chart.base64" '{path: $path, contents: $contents}' >> "${additions}"
+                  done
+
+                  # The DCO check reads this message, and the sign-off carries the
+                  # address that the commit gets as its author from the token.
+                  jq -n --slurpfile additions "${additions}" \
+                      --arg repository "${GITHUB_REPOSITORY}" --arg branch "${METRICS_BRANCH}" --arg head "$(git rev-parse HEAD)" '{
+                      query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                      variables: {input: {
+                          branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                          message: {headline: "Update the activity charts", body: "Signed-off-by: Rico Sonntag <mail@ricosonntag.de>"},
+                          expectedHeadOid: $head,
+                          fileChanges: {additions: $additions}
+                      }}
+                  }' > "${RUNNER_TEMP}/commit.json"
+
+                  gh api graphql --input "${RUNNER_TEMP}/commit.json" --jq .data.createCommitOnBranch.commit.oid
 
             - name: Open pull request
               id: pr
@@ -156,16 +174,16 @@ jobs:
 
                   set +e
                   out=$(gh pr create --repo "${GITHUB_REPOSITORY}" --head "${METRICS_BRANCH}" --base main \
-                      --title "Update GitHub metrics image" \
-                      --body "Automated refresh of the profile metrics image." 2>&1)
+                      --title "Update the activity charts" \
+                      --body "Automated refresh of the activity charts in the profile README." 2>&1)
                   rc=$?
                   set -e
 
                   if [[ ${rc} -ne 0 ]]; then
-                      # As observed with gh 2.87.3 (2026-09-19): a re-run with
-                      # no rendered change prints exactly this GraphQL message
-                      # and exits 1. Any other failure (auth, rate limit,
-                      # network) must not be swallowed as if it were that case.
+                      # A re-run with no rendered change prints exactly this
+                      # GraphQL message and exits 1. Any other failure (auth,
+                      # rate limit, network) must not be swallowed as if it
+                      # were that case.
                       if grep -qF 'No commits between' <<<"${out}"; then
                           echo "number=" >> "${GITHUB_OUTPUT}"
                           exit 0
