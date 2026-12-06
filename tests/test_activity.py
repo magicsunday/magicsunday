@@ -93,6 +93,15 @@ class ParseContributionGraphTest(unittest.TestCase):
             activity.parse_contribution_graph(graph_markup({}, total=5, days=20))
 
 
+class RepositoryTest(unittest.TestCase):
+    def test_a_name_with_the_webtrees_prefix_is_a_module_and_every_other_name_is_a_library(self) -> None:
+        self.assertEqual("webtrees", activity.Repository("webtrees-fan-chart", 1).kind)
+        self.assertEqual("library", activity.Repository("gedcom-parser", 1).kind)
+
+    def test_only_a_leading_prefix_makes_a_module(self) -> None:
+        self.assertEqual("library", activity.Repository("my-webtrees-tool", 1).kind)
+
+
 class SelectRepositoriesTest(unittest.TestCase):
     def test_only_owned_public_active_projects_remain_sorted(self) -> None:
         repositories = [
@@ -124,13 +133,17 @@ class LanguageSharesTest(unittest.TestCase):
 
 
 class LevelTest(unittest.TestCase):
-    def test_levels_follow_the_quartiles_of_the_active_days(self) -> None:
-        days = [(FIRST_SUNDAY + timedelta(days=index), count) for index, count in enumerate([0, 0, 1, 2, 3, 4, 5, 6, 7, 8])]
-        thresholds = activity.level_thresholds(days)
+    def eight_active_days(self) -> list[tuple[date, int]]:
+        return [(FIRST_SUNDAY + timedelta(days=index), count) for index, count in enumerate([0, 0, 1, 2, 3, 4, 5, 6, 7, 8])]
 
-        self.assertEqual(0, activity.level(0, thresholds))
-        self.assertEqual(1, activity.level(1, thresholds))
-        self.assertEqual(4, activity.level(8, thresholds))
+    def test_the_limits_are_the_quartiles_of_the_active_days(self) -> None:
+        self.assertEqual([3, 5, 7], activity.level_thresholds(self.eight_active_days()))
+
+    def test_a_count_moves_up_a_level_only_when_it_exceeds_a_limit(self) -> None:
+        thresholds = activity.level_thresholds(self.eight_active_days())
+        expected = {0: 0, 1: 1, 2: 1, 3: 1, 4: 2, 5: 2, 6: 3, 7: 3, 8: 4}
+
+        self.assertEqual(expected, {count: activity.level(count, thresholds) for count in expected})
 
     def test_a_year_without_contributions_still_has_thresholds(self) -> None:
         self.assertEqual([1, 2, 3], activity.level_thresholds(calendar().days))
@@ -173,13 +186,6 @@ class RenderTest(unittest.TestCase):
         self.assertLess(output.index("repo-9"), output.index("repo-8"))
         self.assertNotIn("webtrees-fan-chart", output)
 
-    def test_webtrees_modules_and_libraries_use_different_gradients(self) -> None:
-        data = activity.Activity(calendar(), {}, [activity.Repository("webtrees-a", 5), activity.Repository("lib", 4)])
-        output = activity.render_repositories(data, activity.THEMES["light"])
-
-        self.assertIn('fill="url(#repository-webtrees)"', output)
-        self.assertIn('fill="url(#repository-library)"', output)
-
     def test_names_are_escaped(self) -> None:
         data = activity.Activity(calendar(), {}, [activity.Repository("a&b<c>", 5)])
         output = activity.render_repositories(data, activity.THEMES["light"])
@@ -199,6 +205,43 @@ class RenderTest(unittest.TestCase):
         self.assertGreater(len(month_positions), 8)
         self.assertTrue(all(second - first >= 3 * step for first, second in zip(month_positions, month_positions[1:])))
         self.assertLessEqual(month_positions[-1], 30 + (columns - 3) * step)
+
+    def test_month_label_that_follows_the_first_one_too_closely_is_left_out(self) -> None:
+        # The calendar starts on the last Sunday of November, so December begins one column later.
+        start = date(2025, 11, 30)
+        days = [(start + timedelta(days=offset), 0) for offset in range(365)]
+        data = activity.Activity(activity.Calendar(0, days), {}, [])
+        output = activity.render_heatmap(data, activity.THEMES["light"])
+        names = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
+        labels = re.findall(rf'font-size="11">({names})</text>', output)
+
+        self.assertEqual("Nov", labels[0])
+        self.assertEqual("Jan", labels[1])
+        self.assertNotIn("Dec", labels)
+
+    def test_monthly_chart_keeps_the_most_recent_months(self) -> None:
+        output = activity.render_monthly(sample(), activity.THEMES["dark"])
+
+        self.assertIn("contributions in December 2026", output)
+        self.assertNotIn("contributions in December 2025", output)
+
+    def test_each_repository_gets_the_gradient_of_its_own_kind(self) -> None:
+        data = activity.Activity(calendar(), {}, [activity.Repository("webtrees-a", 5), activity.Repository("library-b", 4)])
+        output = activity.render_repositories(data, activity.THEMES["light"])
+        groups = {name: next(group for group in output.split("<g>") if f"<title>{name}:" in group) for name in ("webtrees-a", "library-b")}
+
+        self.assertIn("url(#repository-webtrees)", groups["webtrees-a"])
+        self.assertNotIn("url(#repository-library)", groups["webtrees-a"])
+        self.assertIn("url(#repository-library)", groups["library-b"])
+        self.assertNotIn("url(#repository-webtrees)", groups["library-b"])
+
+    def test_language_names_are_escaped(self) -> None:
+        data = activity.Activity(calendar(), {"A&B<c>": 1000}, [])
+        output = activity.render_languages(data, activity.THEMES["light"])
+
+        self.assertIn("A&amp;B&lt;c&gt;", output)
+        self.assertNotIn("A&B<c>", output)
+        xml.dom.minidom.parseString(output)
 
     def test_a_year_without_contributions_renders_every_chart(self) -> None:
         quiet = activity.Activity(calendar(), {"PHP": 100}, [activity.Repository("idle", 0)])
