@@ -90,14 +90,43 @@ composer require magicsunday/webtrees-statistics --update-no-dev
 
 <br>
 
+## Activity
+
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/activity-heatmap-dark.svg">
+    <img alt="Contribution calendar of the last year" src="assets/activity-heatmap-light.svg" width="100%">
+</picture>
+
+<br><br>
+
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/activity-monthly-dark.svg">
+    <img alt="Contributions per month" src="assets/activity-monthly-light.svg" width="100%">
+</picture>
+
+<br><br>
+
+<table>
+    <tr>
+        <td width="50%" valign="top">
+            <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="assets/activity-languages-dark.svg">
+                <img alt="Languages by share of code" src="assets/activity-languages-light.svg" width="100%">
+            </picture>
+        </td>
+        <td width="50%" valign="top">
+            <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="assets/activity-repositories-dark.svg">
+                <img alt="Commits per repository" src="assets/activity-repositories-light.svg" width="100%">
+            </picture>
+        </td>
+    </tr>
+</table>
+
+<br>
+
 ## Say hello
 
 I live in Leipzig and work on TYPO3 projects at [Netresearch](https://www.netresearch.de).
 Issues and pull requests are welcome, the
 [contributing guide](https://github.com/magicsunday/.github/blob/main/CONTRIBUTING.md) covers the details.
-
-<details>
-    <summary>GitHub activity</summary>
-    <br>
-    <img alt="GitHub metrics" src="github-metrics.svg">
-</details>
