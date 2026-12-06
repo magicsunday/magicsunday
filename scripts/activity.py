@@ -125,7 +125,13 @@ def parse_contribution_graph(markup: str) -> Calendar:
 
     days = []
     for cell_id, day in cells.items():
-        count = re.match(r"(\d+) contribution", tips.get(cell_id, ""))
+        tip = tips.get(cell_id, "")
+        count = re.match(r"(\d+) contribution", tip)
+
+        # A tooltip in an unknown shape would count as a quiet day and draw an empty year under the real total.
+        if count is None and not tip.startswith("No contributions"):
+            raise RuntimeError("The contribution graph tooltips have changed, a day has no readable count.")
+
         days.append((date.fromisoformat(day), int(count.group(1)) if count else 0))
 
     return Calendar(int(header.group(1).replace(",", "")), sorted(days))

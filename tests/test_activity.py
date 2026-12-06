@@ -23,16 +23,21 @@ specification.loader.exec_module(activity)
 FIRST_SUNDAY = date(2025, 12, 7)
 
 
-def graph_markup(counts: dict[date, int], total: int | None = None, days: int = 365) -> str:
-    """Build the markup of a contribution graph with one cell and one tooltip per day."""
+def graph_markup(counts: dict[date, int], total: int | None = None, days: int = 365, tooltip: str | None = None,
+                 tooltips: bool = True) -> str:
+    """Build the markup of a contribution graph with one cell and one tooltip per day.
+
+    A tooltip text replaces the wording of every tooltip, and tooltips=False leaves the elements out.
+    """
     cells, tips = [], []
     for offset in range(days):
         day = FIRST_SUNDAY + timedelta(days=offset)
         cell_id = f"contribution-day-component-{offset % 7}-{offset // 7}"
         count = counts.get(day, 0)
         cells.append(f'<td data-ix="{offset}" data-date="{day.isoformat()}" id="{cell_id}" data-level="0"></td>')
-        text = "No contributions" if not count else f"{count} contribution{'s' if count != 1 else ''}"
-        tips.append(f'<tool-tip for="{cell_id}" popover="manual">{text} on {day.strftime("%B")} {day.day}th.</tool-tip>')
+        text = tooltip or ("No contributions" if not count else f"{count} contribution{'s' if count != 1 else ''}")
+        if tooltips:
+            tips.append(f'<tool-tip for="{cell_id}" popover="manual">{text} on {day.strftime("%B")} {day.day}th.</tool-tip>')
 
     header = "" if total is None else f"<h2>\n    {total:,}\n    contributions\n    in the last year\n</h2>"
 
@@ -74,6 +79,14 @@ class ParseContributionGraphTest(unittest.TestCase):
     def test_missing_header_is_an_error_and_not_a_zero(self) -> None:
         with self.assertRaises(RuntimeError):
             activity.parse_contribution_graph(graph_markup({}, total=None))
+
+    def test_tooltips_in_an_unknown_wording_are_an_error_and_not_a_quiet_year(self) -> None:
+        with self.assertRaises(RuntimeError):
+            activity.parse_contribution_graph(graph_markup({FIRST_SUNDAY: 5}, total=1234, tooltip="Beiträge"))
+
+    def test_a_day_without_a_tooltip_is_an_error(self) -> None:
+        with self.assertRaises(RuntimeError):
+            activity.parse_contribution_graph(graph_markup({FIRST_SUNDAY: 5}, total=1234, tooltips=False))
 
     def test_too_few_days_is_an_error(self) -> None:
         with self.assertRaises(RuntimeError):
