@@ -10,6 +10,9 @@ application. Around them sit the libraries and tools that support them.
 The chart modules draw plain SVG with [D3.js](https://d3js.org) in the browser. The fan chart
 zooms and exports, and the pedigree and descendants charts reach many generations.
 
+All projects with a short description each, and the activity of the account as live charts, are
+on **[magicsunday.github.io](https://magicsunday.github.io/)**.
+
 <br>
 
 ## Charts for webtrees
