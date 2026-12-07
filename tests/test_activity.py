@@ -172,6 +172,30 @@ class ParseContributionGraphTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             activity.parse_contribution_graph(unclosed)
 
+    def test_two_cells_with_the_same_date_are_an_error_and_not_a_missing_day(self) -> None:
+        markup = graph_markup({}, total=0)
+        day, before = FIRST_SUNDAY + timedelta(days=4), FIRST_SUNDAY + timedelta(days=3)
+        duplicated = markup.replace(f'data-date="{day.isoformat()}"', f'data-date="{before.isoformat()}"')
+
+        self.assertNotEqual(markup, duplicated)
+        with self.assertRaisesRegex(RuntimeError, "share a date"):
+            activity.parse_contribution_graph(duplicated)
+
+    def test_a_second_tooltip_for_a_day_is_an_error_and_not_a_new_count(self) -> None:
+        markup = graph_markup({}, total=0)
+        second = markup + '<tool-tip for="contribution-day-component-3-0">99 contributions.</tool-tip>'
+
+        with self.assertRaisesRegex(RuntimeError, "second tooltip"):
+            activity.parse_contribution_graph(second)
+
+    def test_a_tooltip_with_a_target_inside_a_tooltip_is_an_error(self) -> None:
+        markup = graph_markup({}, total=0)
+        nested = markup.replace('popover="manual">', 'popover="manual"><tool-tip for="other">', 1)
+
+        self.assertNotEqual(markup, nested)
+        with self.assertRaisesRegex(RuntimeError, "nested"):
+            activity.parse_contribution_graph(nested)
+
     def test_broken_markup_does_not_stall_the_parser(self) -> None:
         repeats = 60000
         shapes = {
