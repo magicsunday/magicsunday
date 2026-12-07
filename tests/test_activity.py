@@ -1,13 +1,16 @@
 """Tests for the activity chart renderer, run without network access."""
 from __future__ import annotations
 
+import http.server
 import importlib.util
 import io
 import json
+import os
 import re
 import signal
 import sys
 import tempfile
+import threading
 import unittest
 import xml.dom.minidom
 from contextlib import redirect_stderr
@@ -172,6 +175,30 @@ class ParseContributionGraphTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             activity.parse_contribution_graph(unclosed)
 
+    def test_two_cells_with_the_same_date_are_an_error_and_not_a_missing_day(self) -> None:
+        markup = graph_markup({}, total=0)
+        day, before = FIRST_SUNDAY + timedelta(days=4), FIRST_SUNDAY + timedelta(days=3)
+        duplicated = markup.replace(f'data-date="{day.isoformat()}"', f'data-date="{before.isoformat()}"')
+
+        self.assertNotEqual(markup, duplicated)
+        with self.assertRaisesRegex(RuntimeError, "share a date"):
+            activity.parse_contribution_graph(duplicated)
+
+    def test_a_second_tooltip_for_a_day_is_an_error_and_not_a_new_count(self) -> None:
+        markup = graph_markup({}, total=0)
+        second = markup + '<tool-tip for="contribution-day-component-3-0">99 contributions.</tool-tip>'
+
+        with self.assertRaisesRegex(RuntimeError, "second tooltip"):
+            activity.parse_contribution_graph(second)
+
+    def test_a_tooltip_with_a_target_inside_a_tooltip_is_an_error(self) -> None:
+        markup = graph_markup({}, total=0)
+        nested = markup.replace('popover="manual">', 'popover="manual"><tool-tip for="other">', 1)
+
+        self.assertNotEqual(markup, nested)
+        with self.assertRaisesRegex(RuntimeError, "nested"):
+            activity.parse_contribution_graph(nested)
+
     def test_broken_markup_does_not_stall_the_parser(self) -> None:
         repeats = 60000
         shapes = {
@@ -282,12 +309,56 @@ class LanguageSharesTest(unittest.TestCase):
         self.assertEqual([], activity.language_shares({}))
 
 
+class RedirectTest(unittest.TestCase):
+    def serve(self, handler: type[http.server.BaseHTTPRequestHandler]) -> str:
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    def test_the_token_does_not_follow_a_redirect(self) -> None:
+        received: list[str | None] = []
+
+        class Quiet(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *arguments: object) -> None:
+                return
+
+        class Target(Quiet):
+            def do_GET(self) -> None:
+                received.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"there")
+
+        target = self.serve(Target)
+
+        class Source(Quiet):
+            def do_GET(self) -> None:
+                received.append(self.headers.get("Authorization"))
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.end_headers()
+
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            body = activity.http_get(self.serve(Source), {"Authorization": "Bearer secret"})
+
+        self.assertEqual(b"there", body)
+        self.assertEqual(["Bearer secret", None], received)
+
+
 class LevelTest(unittest.TestCase):
     def eight_active_days(self) -> list[tuple[date, int]]:
         return [(FIRST_SUNDAY + timedelta(days=index), count) for index, count in enumerate([0, 0, 1, 2, 3, 4, 5, 6, 7, 8])]
 
     def test_the_limits_are_the_quartiles_of_the_active_days(self) -> None:
         self.assertEqual([3, 5, 7], activity.level_thresholds(self.eight_active_days()))
+
+    def test_each_limit_sits_at_its_own_quarter_of_the_active_days(self) -> None:
+        days = [(FIRST_SUNDAY + timedelta(days=count), count) for count in range(1, 101)]
+
+        self.assertEqual([26, 51, 76], activity.level_thresholds(days))
 
     def test_a_count_moves_up_a_level_only_when_it_exceeds_a_limit(self) -> None:
         thresholds = activity.level_thresholds(self.eight_active_days())
@@ -343,31 +414,27 @@ class RenderTest(unittest.TestCase):
         self.assertIn("a&amp;b&lt;c&gt;", output)
         xml.dom.minidom.parseString(output)
 
-    def test_month_labels_keep_apart_and_clear_of_the_right_edge(self) -> None:
+    def test_month_labels_keep_clear_of_the_right_edge(self) -> None:
         output = activity.render_heatmap(sample(), activity.THEMES["light"])
-        positions = [int(position) for position in re.findall(r'<text x="(\d+)" y="\d+" font-size="11">[A-Z][a-z]{2}</text>', output)
-                     if position != "0"]
-        labels = re.findall(r'font-size="11">([A-Z][a-z]{2})</text>', output)
-        month_positions = [position for position, label in zip(positions, labels) if label not in ("Mon", "Wed", "Fri")]
-        step = 15
-        columns = 53
-
-        self.assertGreater(len(month_positions), 8)
-        self.assertTrue(all(second - first >= 3 * step for first, second in zip(month_positions, month_positions[1:])))
-        self.assertLessEqual(month_positions[-1], 30 + (columns - 3) * step)
-
-    def test_month_label_that_follows_the_first_one_too_closely_is_left_out(self) -> None:
-        # The calendar starts on the last Sunday of November, so December begins one column later.
-        start = date(2025, 11, 30)
-        days = [(start + timedelta(days=offset), 0) for offset in range(365)]
-        data = activity.Activity(activity.Calendar(0, days), {}, [])
-        output = activity.render_heatmap(data, activity.THEMES["light"])
         names = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
-        labels = re.findall(rf'font-size="11">({names})</text>', output)
+        positions = [int(position) for position in re.findall(rf'<text x="(\d+)" y="\d+" font-size="11">(?:{names})</text>', output)]
+        step, left, columns = 15, 30, 53
 
-        self.assertEqual("Nov", labels[0])
-        self.assertEqual("Jan", labels[1])
-        self.assertNotIn("Dec", labels)
+        self.assertGreater(len(positions), 8)
+        self.assertLessEqual(positions[-1], left + (columns - 3) * step)
+
+    def test_a_month_label_needs_three_columns_after_the_label_before_it(self) -> None:
+        names = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
+        # Each calendar starts in November, and December begins that many columns later.
+        for start, columns_apart, shown in ((date(2025, 11, 30), 1, False), (date(2025, 11, 23), 2, False), (date(2025, 11, 16), 3, True)):
+            days = [(start + timedelta(days=offset), 0) for offset in range(365)]
+            data = activity.Activity(activity.Calendar(0, days), {}, [])
+            output = activity.render_heatmap(data, activity.THEMES["light"])
+            labels = re.findall(rf'font-size="11">({names})</text>', output)
+
+            with self.subTest(columns_apart=columns_apart):
+                self.assertEqual("Nov", labels[0])
+                self.assertEqual("Dec" if shown else "Jan", labels[1])
 
     def test_a_day_with_one_contribution_is_named_in_the_singular(self) -> None:
         one, two = FIRST_SUNDAY, FIRST_SUNDAY + timedelta(days=1)
@@ -525,16 +592,12 @@ class CollectTest(unittest.TestCase):
         self.assertEqual({None}, {seen[url].get("Authorization") for url in web_urls})
 
     def test_authors_without_an_account_are_part_of_the_commit_count(self) -> None:
-        requested: list[str] = []
-
-        def get(url: str, headers: dict[str, str]) -> bytes:
-            requested.append(url)
-            if "/users/someone/repos" in url:
-                return json.dumps([{"name": "one"}]).encode()
-            if url.startswith(activity.WEB):
-                return graph_markup({}, total=0).encode()
-
-            return b"{}" if url.endswith("/languages") else b"[]"
+        get, requested = self.fake_http({
+            "/users/someone/repos": json.dumps([{"name": "one"}]).encode(),
+            "/languages": b"{}",
+            "/contributors": b"[]",
+            "/contributions": graph_markup({}, total=0).encode(),
+        })
 
         with mock.patch.object(activity, "http_get", get):
             activity.collect("someone", None)

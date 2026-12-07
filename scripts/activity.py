@@ -83,7 +83,14 @@ class Activity:
 
 def http_get(url: str, headers: dict[str, str]) -> bytes:
     """Return the body of a GET request."""
-    request = urllib.request.Request(url, headers={"User-Agent": "profile-activity", **headers})
+    request = urllib.request.Request(url, headers={"User-Agent": "profile-activity"})
+    for name, value in headers.items():
+        # A redirect can lead to another host, which must not receive the token.
+        if name == "Authorization":
+            request.add_unredirected_header(name, value)
+        else:
+            request.add_header(name, value)
+
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read()
 
@@ -137,6 +144,7 @@ class GraphMarkup(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.cells: dict[str, str] = {}
         self.tips: dict[str, str] = {}
+        self.dates: set[str] = set()
         self.target: str | None = None
         self.text: list[str] = []
 
@@ -160,12 +168,19 @@ class GraphMarkup(HTMLParser):
             if cell_id in self.cells:
                 raise RuntimeError("The contribution graph markup has changed, two day cells share an id.")
 
+            if day in self.dates:
+                raise RuntimeError("The contribution graph markup has changed, two day cells share a date.")
+
             self.cells[cell_id] = day
+            self.dates.add(day)
 
         if tag == "tool-tip":
             # Without a target of its own, an inner tooltip would hand its text and end tag to the open one.
             if self.target is not None:
                 raise RuntimeError("The contribution graph tooltips have changed, a tooltip is nested in another one.")
+
+            if attributes.get("for") in self.tips:
+                raise RuntimeError("The contribution graph tooltips have changed, a day has a second tooltip.")
 
             if attributes.get("for"):
                 self.target, self.text = attributes["for"], []
