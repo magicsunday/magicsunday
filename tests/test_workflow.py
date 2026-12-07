@@ -1,7 +1,7 @@
 """Run the shell steps of the render job against a throwaway remote, with a stand-in for the GitHub CLI.
 
 The stand-in logs every call and answers the ones the steps depend on. It filters a pull request listing by base, state and
-limit, as the command line tool does.
+limit.
 """
 from __future__ import annotations
 
@@ -302,8 +302,15 @@ class RenderJobTest(unittest.TestCase):
         def moved(clone: Path) -> None:
             self.git(clone, "mv", "assets/activity-same.svg", "assets/activity-copy.svg")
 
+        def removed(clone: Path) -> None:
+            (clone / "README.md").unlink()
+
         changes = {
             "another file": self.files(**{"scripts__activity.py": "print()\n"}),
+            "a deleted file that is no chart": removed,
+            "another file listed before a rendered chart": self.files(
+                **{".github__workflows__other.yml": "name: x\n", "assets__activity-changed.svg": "<svg>new</svg>"}
+            ),
             "a workflow": self.files(**{".github__workflows__activity.yml": "name: x\n"}),
             "another asset": self.files(**{"assets__banner-dark.svg": "<svg/>"}),
             "a chart name with a suffix": self.files(**{"assets__activity-added.svg.sh": "x\n"}),
