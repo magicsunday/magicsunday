@@ -120,6 +120,8 @@ jobs:
                       exit 1
                   fi
 
+                  # The contents go through files, because the charts together are
+                  # too large for one command line argument.
                   additions="${RUNNER_TEMP}/additions.jsonl"
                   : > "${additions}"
                   for chart in "${charts[@]}"; do
@@ -227,19 +229,30 @@ jobs:
               run: |
                   set -euo pipefail
 
-                  # The merge runs with the owner's token. The pull request may
-                  # hold the charts alone and may not move after this look. Both
-                  # names of a renamed file count, so renames are not detected.
+                  # The merge runs with the owner's token. Every path the pull
+                  # request changes has to be a chart of this run, as a plain file
+                  # with the rendered content, and the head may not move after
+                  # this look. Both names of a renamed file count, so renames are
+                  # not detected.
                   git fetch origin refs/heads/main
                   base=$(git rev-parse FETCH_HEAD)
                   git fetch origin "refs/heads/${METRICS_BRANCH}"
                   head=$(git rev-parse FETCH_HEAD)
                   files=$(git diff --no-renames --name-only "${base}...${head}")
-                  foreign=$(grep -vE '^assets/activity-[a-z-]+\.svg$' <<<"${files}" || true)
-                  if [[ -n "${foreign}" ]]; then
-                      echo "::error::PR #${PR_NUMBER} changes more than the charts, so it is not merged."
-                      exit 1
-                  fi
+                  while IFS= read -r path; do
+                      [[ -n "${path}" ]] || continue
+                      expected=""
+                      chart="${RUNNER_TEMP}/activity/${path#assets/}"
+                      if [[ "${path}" =~ ^assets/activity-[a-z-]+\.svg$ && -f "${chart}" ]]; then
+                          blob=$(git hash-object --no-filters "${chart}")
+                          expected="100644 blob ${blob}"$'\t'"${path}"
+                      fi
+                      entry=$(git ls-tree "${head}" -- "${path}")
+                      if [[ -z "${expected}" || "${entry}" != "${expected}" ]]; then
+                          echo "::error::PR #${PR_NUMBER} changes more than the charts, so it is not merged."
+                          exit 1
+                      fi
+                  done <<<"${files}"
 
                   # `gh pr checks --required` can report zero checks (and
                   # return) in the brief window before GitHub has registered
