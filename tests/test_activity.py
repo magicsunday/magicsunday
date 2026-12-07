@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import re
+import signal
 import sys
 import tempfile
 import unittest
@@ -72,9 +73,130 @@ class ParseContributionGraphTest(unittest.TestCase):
         self.assertEqual(0, counts[FIRST_SUNDAY])
 
     def test_days_come_back_in_date_order(self) -> None:
-        parsed = activity.parse_contribution_graph(graph_markup({}, total=0))
+        markup = graph_markup({}, total=0)
+        cells = re.findall(r"<td [^>]*></td>", markup)
+        tips = markup[markup.index("<tool-tip"):]
+        shuffled = "".join(reversed(cells))
+        parsed = activity.parse_contribution_graph(f"<h2>0 contributions in the last year</h2><table>{shuffled}</table>{tips}")
 
         self.assertEqual([day for day, _ in parsed.days], sorted(day for day, _ in parsed.days))
+
+    def test_a_cell_with_its_attributes_in_another_order_still_counts(self) -> None:
+        busy = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({busy: 482}, total=482)
+        original = re.search(rf'<td data-ix="3" data-date="{busy.isoformat()}" id="([^"]+)" data-level="0">', markup)
+        reordered = markup.replace(
+            original.group(0), f'<td id="{original.group(1)}" data-level="0" data-date="{busy.isoformat()}" data-ix="3">'
+        )
+
+        parsed = activity.parse_contribution_graph(reordered)
+
+        self.assertEqual(365, len(parsed.days))
+        self.assertEqual(482, dict(parsed.days)[busy])
+
+    def test_a_dated_cell_without_an_id_is_an_error_and_not_a_missing_day(self) -> None:
+        day = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({}, total=0)
+        without_id = re.sub(rf'(<td data-ix="3" data-date="{day.isoformat()}") id="[^"]+"', r"\1", markup)
+
+        self.assertNotEqual(markup, without_id)
+        with self.assertRaisesRegex(RuntimeError, "no readable date or id"):
+            activity.parse_contribution_graph(without_id)
+
+    def test_an_attribute_that_only_ends_in_id_is_not_taken_for_the_id(self) -> None:
+        day = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({day: 5}, total=5)
+        decoy = markup.replace(f'data-date="{day.isoformat()}" id=', f'data-date="{day.isoformat()}" data-id="decoy" id=')
+
+        self.assertNotEqual(markup, decoy)
+        self.assertEqual(5, dict(activity.parse_contribution_graph(decoy).days)[day])
+
+    def test_a_cell_with_an_unreadable_date_is_an_error_and_not_a_missing_day(self) -> None:
+        day = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({}, total=0)
+
+        for unreadable in ("", "abc", "2025-1-1", "20251210", "2025-13-01", "2025-02-30"):
+            broken = markup.replace(f'data-date="{day.isoformat()}"', f'data-date="{unreadable}"')
+
+            with self.subTest(date=unreadable):
+                self.assertNotEqual(markup, broken)
+                with self.assertRaisesRegex(RuntimeError, "no readable date or id"):
+                    activity.parse_contribution_graph(broken)
+
+    def test_a_date_attribute_without_a_value_is_an_unreadable_date(self) -> None:
+        day = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({}, total=0)
+        bare = markup.replace(f'data-date="{day.isoformat()}"', "data-date")
+
+        self.assertNotEqual(markup, bare)
+        with self.assertRaisesRegex(RuntimeError, "no readable date or id"):
+            activity.parse_contribution_graph(bare)
+
+    def test_two_cells_with_the_same_id_are_an_error_and_not_a_missing_day(self) -> None:
+        markup = graph_markup({}, total=0)
+        duplicated = markup.replace('id="contribution-day-component-4-0"', 'id="contribution-day-component-3-0"', 1)
+
+        self.assertNotEqual(markup, duplicated)
+        with self.assertRaisesRegex(RuntimeError, "share an id"):
+            activity.parse_contribution_graph(duplicated)
+
+    def test_a_tooltip_with_a_child_element_is_read_to_its_own_end(self) -> None:
+        busy = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({busy: 482}, total=482)
+        wrapped = markup.replace('popover="manual">482 contributions', 'popover="manual"><span>482</span> contributions')
+
+        self.assertNotEqual(markup, wrapped)
+        self.assertEqual(482, dict(activity.parse_contribution_graph(wrapped).days)[busy])
+
+    def test_a_tooltip_without_a_target_is_ignored(self) -> None:
+        busy = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({busy: 482}, total=482) + "<tool-tip>Stray note.</tool-tip>"
+
+        self.assertEqual(482, dict(activity.parse_contribution_graph(markup).days)[busy])
+
+    def test_a_tooltip_inside_a_tooltip_is_an_error_and_not_a_borrowed_count(self) -> None:
+        busy = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({busy: 482}, total=482)
+        nested = markup.replace('popover="manual">482 contributions', 'popover="manual"><tool-tip>482 contributions')
+
+        self.assertNotEqual(markup, nested)
+        with self.assertRaisesRegex(RuntimeError, "nested"):
+            activity.parse_contribution_graph(nested)
+
+    def test_a_tooltip_that_is_never_closed_is_an_error_and_not_a_quiet_day(self) -> None:
+        busy = FIRST_SUNDAY + timedelta(days=3)
+        markup = graph_markup({busy: 482}, total=482)
+        unclosed = markup.replace("</tool-tip>", "", 1)
+
+        self.assertNotEqual(markup, unclosed)
+        with self.assertRaises(RuntimeError):
+            activity.parse_contribution_graph(unclosed)
+
+    def test_broken_markup_does_not_stall_the_parser(self) -> None:
+        repeats = 60000
+        shapes = {
+            "tag openers": "<a " * repeats,
+            "tooltip openers": "<tool-tip " * repeats,
+            "unterminated tag with many dates": "<a " + 'data-date="1" ' * repeats,
+            "unterminated tooltip with many targets": "<tool-tip " + 'for="x" ' * repeats,
+            "hyphenated tag name": "<" + "a-" * repeats,
+            "digits and commas": "1," * repeats,
+        }
+
+        # The timer interrupts a scan that stalls, so a slow parser fails within the limit and does not run on for minutes.
+        def interrupt(signal_number: int, frame: object) -> None:
+            raise AssertionError("the parser did not finish within the limit")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, interrupt))
+
+        for name, markup in shapes.items():
+            with self.subTest(shape=name):
+                signal.setitimer(signal.ITIMER_REAL, 5)
+                try:
+                    with self.assertRaises(RuntimeError):
+                        activity.parse_contribution_graph(markup)
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
 
     def test_missing_header_is_an_error_and_not_a_zero(self) -> None:
         with self.assertRaises(RuntimeError):
@@ -115,6 +237,34 @@ class SelectRepositoriesTest(unittest.TestCase):
         ]
 
         self.assertEqual(["alpha", "zeta"], activity.select_repositories(repositories))
+
+
+class ApiListTest(unittest.TestCase):
+    FULL_PAGE = json.dumps([{}] * 100).encode()
+
+    def list_with(self, *bodies: bytes, allow_empty_body: bool = True) -> list:
+        with mock.patch.object(activity, "http_get", mock.MagicMock(side_effect=bodies)):
+            return activity.api_list("/items", None, allow_empty_body)
+
+    def test_an_empty_first_body_is_an_empty_list_only_where_it_is_allowed(self) -> None:
+        self.assertEqual([], self.list_with(b""))
+        with self.assertRaisesRegex(ValueError, "empty body"):
+            self.list_with(b"", allow_empty_body=False)
+
+    def test_an_empty_body_after_a_full_page_is_an_error_and_not_the_end(self) -> None:
+        with self.assertRaisesRegex(ValueError, "empty body"):
+            self.list_with(self.FULL_PAGE, b"")
+
+    def test_a_response_that_is_no_list_is_an_error_on_any_page(self) -> None:
+        for bodies, message in (
+            ((b"null",), "null"),
+            ((b"{}",), "not a list"),
+            ((self.FULL_PAGE, b'""'), "not a list"),
+            ((self.FULL_PAGE, b'{"message": "no"}'), "not a list"),
+        ):
+            with self.subTest(body=bodies[-1], page=len(bodies)):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.list_with(*bodies)
 
 
 class LanguageSharesTest(unittest.TestCase):
@@ -218,6 +368,14 @@ class RenderTest(unittest.TestCase):
         self.assertEqual("Nov", labels[0])
         self.assertEqual("Jan", labels[1])
         self.assertNotIn("Dec", labels)
+
+    def test_a_day_with_one_contribution_is_named_in_the_singular(self) -> None:
+        one, two = FIRST_SUNDAY, FIRST_SUNDAY + timedelta(days=1)
+        data = activity.Activity(calendar({one: 1, two: 2}), {}, [])
+        output = activity.render_heatmap(data, activity.THEMES["light"])
+
+        self.assertIn(">1 contribution on ", output)
+        self.assertIn(">2 contributions on ", output)
 
     def test_monthly_chart_keeps_the_most_recent_months(self) -> None:
         output = activity.render_monthly(sample(), activity.THEMES["dark"])
@@ -342,21 +500,34 @@ class CollectTest(unittest.TestCase):
         self.assertEqual({}, data.languages)
         self.assertEqual([activity.Repository("empty", 0)], data.repositories)
 
-    def test_token_is_sent_to_the_api_only(self) -> None:
+    def test_token_is_sent_to_every_api_call_and_to_no_other_host(self) -> None:
         seen: dict[str, dict[str, str]] = {}
 
         def get(url: str, headers: dict[str, str]) -> bytes:
             seen[url] = headers
+            if "/users/someone/repos" in url:
+                return json.dumps([{"name": "one"}]).encode()
+            if url.startswith(activity.WEB):
+                return graph_markup({}, total=0).encode()
 
-            return b"[]" if "/repos" in url else graph_markup({}, total=0).encode()
+            return b"{}" if url.endswith("/languages") else b"[]"
 
         with mock.patch.object(activity, "http_get", get):
             activity.collect("someone", "secret")
 
-        api_headers = [headers for url, headers in seen.items() if url.startswith(activity.API)]
-        web_headers = [headers for url, headers in seen.items() if url.startswith(activity.WEB)]
-        self.assertTrue(all(headers.get("Authorization") == "Bearer secret" for headers in api_headers))
-        self.assertTrue(all("Authorization" not in headers for headers in web_headers))
+        api_urls = [url for url in seen if url.startswith(activity.API)]
+        web_urls = [url for url in seen if url.startswith(activity.WEB)]
+        self.assertEqual(
+            ["/users/someone/repos", "/repos/someone/one/languages", "/repos/someone/one/contributors"],
+            [url.removeprefix(activity.API).split("?")[0] for url in api_urls],
+        )
+        self.assertEqual({"Bearer secret"}, {seen[url].get("Authorization") for url in api_urls})
+        self.assertEqual({None}, {seen[url].get("Authorization") for url in web_urls})
+
+    def test_an_empty_repository_listing_is_an_error_and_not_an_account_without_repositories(self) -> None:
+        with mock.patch.object(activity, "http_get", mock.MagicMock(return_value=b"")):
+            with self.assertRaisesRegex(ValueError, "empty body"):
+                activity.collect("someone", None)
 
 
 class WriteChartsTest(unittest.TestCase):
