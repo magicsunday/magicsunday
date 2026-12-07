@@ -219,6 +219,19 @@ class RenderJobTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn(f"pr merge 7 --repo owner/repository --squash --match-head-commit {head}\n", self.calls())
 
+    def test_a_chart_pull_request_is_merged_although_main_has_moved_on(self) -> None:
+        self.publish_on_working_branch("activity-changed.svg", "<svg>b</svg>")
+        other = self.base / "other"
+        self.git(self.base, "clone", "--quiet", "remote.git", str(other))
+        (other / "README.md").write_text("Moved on\n")
+        self.git(other, "commit", "--quiet", "--all", "--message=Other")
+        self.git(self.base / "remote.git", "fetch", "--quiet", str(other), "main:main")
+
+        result = self.run_step("Wait for required checks and merge")
+
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("pr merge", self.calls())
+
     def test_a_branch_that_moves_while_the_checks_run_is_merged_only_at_the_checked_head(self) -> None:
         late = self.commit_on_working_branch({"README.md": "Taken over\n"})
         head = self.publish_on_working_branch("activity-changed.svg", "<svg>b</svg>")
