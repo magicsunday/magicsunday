@@ -22,6 +22,11 @@ case "$*" in
     *git/ref/heads/main*) git -C "${REMOTE}" rev-parse main ;;
     *git/refs\\ -f*) git -C "${REMOTE}" update-ref "${4#ref=}" "${6#sha=}" ;;
     *graphql*) cp "$4" "${GH_PAYLOAD}" ;;
+    pr\\ list*) jq -c "${@: -1}" "${PR_LIST}" ;;
+    pr\\ create*) echo "https://github.com/owner/repository/pull/9" ;;
+    pr\\ view*) echo "${PR_HEAD}" ;;
+    pr\\ diff*) cat "${PR_FILES}" ;;
+    pr\\ checks*--json*) echo "check" ;;
 esac
 """
 
@@ -64,6 +69,11 @@ class RenderJobTest(unittest.TestCase):
             "RUNNER_TEMP": str(self.base / "temp"),
             "METRICS_BRANCH": "metrics",
             "GITHUB_REPOSITORY": "owner/repository",
+            "GITHUB_OUTPUT": str(self.base / "output"),
+            "PR_LIST": str(self.base / "pull-requests.json"),
+            "PR_FILES": str(self.base / "files"),
+            "PR_NUMBER": "7",
+            "PR_HEAD": "0123abc",
         }
 
         seed = self.base / "seed"
@@ -105,6 +115,13 @@ class RenderJobTest(unittest.TestCase):
         self.git(self.base / "remote.git", "fetch", "--quiet", str(ahead), "metrics:metrics")
 
         return self.git(self.base / "remote.git", "rev-parse", "metrics")
+
+    def outputs(self) -> str:
+        return (self.base / "output").read_text()
+
+    def pull_requests(self, *items: tuple[int, str, bool]) -> None:
+        listed = [{"number": number, "state": state, "isCrossRepository": fork} for number, state, fork in items]
+        (self.base / "pull-requests.json").write_text(json.dumps(listed))
 
     def test_an_absent_working_branch_is_created_from_main(self) -> None:
         # A branch whose name only ends in the same word is another branch.
@@ -158,6 +175,48 @@ class RenderJobTest(unittest.TestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("", self.calls())
+
+    def test_a_render_without_a_chart_stops_the_run(self) -> None:
+        self.git(self.base / "remote.git", "branch", "metrics", "main")
+
+        result = self.run_step("Commit the charts")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("", self.calls())
+
+    def test_a_pull_request_of_a_fork_is_never_taken_for_the_own_one(self) -> None:
+        self.pull_requests((7, "OPEN", False), (8, "OPEN", True))
+
+        result = self.run_step("Open pull request")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("number=7\n", self.outputs())
+
+    def test_an_own_pull_request_is_opened_when_only_a_fork_has_one(self) -> None:
+        self.pull_requests((8, "OPEN", True))
+
+        result = self.run_step("Open pull request")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("number=9\n", self.outputs())
+
+    def test_a_pull_request_of_charts_alone_is_merged_at_the_head_that_was_checked(self) -> None:
+        (self.base / "files").write_text("assets/activity-heatmap-dark.svg\nassets/activity-monthly-light.svg\n")
+
+        result = self.run_step("Wait for required checks and merge")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("pr merge 7 --repo owner/repository --squash --match-head-commit 0123abc", self.calls())
+
+    def test_a_pull_request_with_another_file_is_not_merged(self) -> None:
+        for foreign in ("scripts/activity.py", ".github/workflows/activity.yml", "assets/banner-dark.svg", "assets/activity-x.svg.sh"):
+            with self.subTest(file=foreign):
+                (self.base / "files").write_text(f"assets/activity-heatmap-dark.svg\n{foreign}\n")
+
+                result = self.run_step("Wait for required checks and merge")
+
+                self.assertNotEqual(0, result.returncode)
+                self.assertNotIn("pr merge", self.calls())
 
     def test_the_renderer_comes_from_the_default_branch_and_writes_outside_the_checkout(self) -> None:
         job = render_job()

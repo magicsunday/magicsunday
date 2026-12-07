@@ -112,14 +112,20 @@ jobs:
                   # request is not mergeable while one of its commits is
                   # unsigned. A commit that the GraphQL mutation creates is
                   # signed by GitHub, a commit pushed from the runner is not.
-                  # The file contents go through files to keep them off the
-                  # command line.
+                  shopt -s nullglob
+                  charts=("${RUNNER_TEMP}"/activity/activity-*.svg)
+                  if [[ ${#charts[@]} -eq 0 ]]; then
+                      echo "::error::No chart was rendered."
+                      exit 1
+                  fi
+
                   additions="${RUNNER_TEMP}/additions.jsonl"
                   : > "${additions}"
-                  for chart in "${RUNNER_TEMP}"/activity/activity-*.svg; do
+                  for chart in "${charts[@]}"; do
                       path="assets/${chart##*/}"
                       published=$(git rev-parse --verify --quiet "${head}:${path}" || true)
-                      if [[ "$(git hash-object --no-filters "${chart}")" == "${published}" ]]; then
+                      rendered=$(git hash-object --no-filters "${chart}")
+                      if [[ "${rendered}" == "${published}" ]]; then
                           continue
                       fi
                       base64 -w0 "${chart}" > "${RUNNER_TEMP}/chart.base64"
@@ -157,8 +163,11 @@ jobs:
                   # branch is deleted on merge (see the merge step below), so
                   # a MERGED entry here means the branch has since been
                   # recreated fresh — this only matters for OPEN/CLOSED below.
+                  # --head matches the branch name alone, so a pull request of a
+                  # fork matches too and must not reach the merge step.
                   latest=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${METRICS_BRANCH}" --base main \
-                      --state all --json number,state --jq 'sort_by(.number) | reverse | .[0] // empty')
+                      --state all --limit 100 --json number,state,isCrossRepository \
+                      --jq 'map(select(.isCrossRepository | not)) | sort_by(.number) | reverse | .[0] // empty')
 
                   state="" number=""
                   if [[ -n "${latest}" ]]; then
@@ -217,6 +226,16 @@ jobs:
               run: |
                   set -euo pipefail
 
+                  # The merge runs with the owner's token. The pull request may
+                  # hold the charts alone and may not move after this look.
+                  head=$(gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq .headRefOid)
+                  files=$(gh pr diff "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --name-only)
+                  foreign=$(grep -vE '^assets/activity-[a-z-]+\.svg$' <<<"${files}" || true)
+                  if [[ -n "${foreign}" ]]; then
+                      echo "::error::PR #${PR_NUMBER} changes more than the charts, so it is not merged."
+                      exit 1
+                  fi
+
                   # `gh pr checks --required` can report zero checks (and
                   # return) in the brief window before GitHub has registered
                   # the pull_request-triggered check runs for a just-opened or
@@ -235,4 +254,4 @@ jobs:
                   # merge (delete_branch_on_merge, repo-wide, independent of
                   # any CLI flag) — the "Ensure working branch exists" step
                   # recreates it fresh from main's tip on the next cycle.
-                  gh pr merge "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --squash
+                  gh pr merge "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --squash --match-head-commit "${head}"
