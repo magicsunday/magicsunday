@@ -468,7 +468,7 @@ class CollectTest(unittest.TestCase):
             "&page=1": json.dumps(many[:100]).encode(),
             "&page=2": json.dumps(many[100:]).encode(),
             "/languages": json.dumps({"PHP": 10}).encode(),
-            "/contributors?per_page=100&page=1": json.dumps([{"contributions": 3}, {"contributions": 4}]).encode(),
+            "/contributors?anon=1&per_page=100&page=1": json.dumps([{"contributions": 3}, {"contributions": 4}]).encode(),
             "/contributions": graph_markup({}, total=7).encode(),
         }
         # The per_page=100 part of every URL contains "page=1", so the page keys start with the ampersand and the
@@ -523,6 +523,23 @@ class CollectTest(unittest.TestCase):
         )
         self.assertEqual({"Bearer secret"}, {seen[url].get("Authorization") for url in api_urls})
         self.assertEqual({None}, {seen[url].get("Authorization") for url in web_urls})
+
+    def test_authors_without_an_account_are_part_of_the_commit_count(self) -> None:
+        requested: list[str] = []
+
+        def get(url: str, headers: dict[str, str]) -> bytes:
+            requested.append(url)
+            if "/users/someone/repos" in url:
+                return json.dumps([{"name": "one"}]).encode()
+            if url.startswith(activity.WEB):
+                return graph_markup({}, total=0).encode()
+
+            return b"{}" if url.endswith("/languages") else b"[]"
+
+        with mock.patch.object(activity, "http_get", get):
+            activity.collect("someone", None)
+
+        self.assertTrue([url for url in requested if "/contributors?anon=1&" in url])
 
     def test_an_empty_repository_listing_is_an_error_and_not_an_account_without_repositories(self) -> None:
         with mock.patch.object(activity, "http_get", mock.MagicMock(return_value=b"")):

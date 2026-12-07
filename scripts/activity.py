@@ -233,7 +233,7 @@ def collect(owner: str, token: str | None) -> Activity:
         for language, size in (api_get(f"/repos/{owner}/{name}/languages", token) or {}).items():
             languages[language] += size
 
-        contributors = api_list(f"/repos/{owner}/{name}/contributors", token)
+        contributors = api_list(f"/repos/{owner}/{name}/contributors?anon=1", token)
         repositories.append(Repository(name, sum(contributor["contributions"] for contributor in contributors)))
 
     return Activity(fetch_calendar(owner), dict(languages), repositories)
