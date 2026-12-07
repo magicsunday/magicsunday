@@ -63,6 +63,15 @@ jobs:
             METRICS_BRANCH: metrics
 
         steps:
+            # The renderer comes from the default branch. Nothing of the working
+            # branch is checked out, so nothing that lies there is run or read
+            # through a link.
+            - name: Check out the default branch
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  persist-credentials: false
+
             - name: Ensure working branch exists
               env:
                   GH_TOKEN: ${{ secrets.METRICS_TOKEN }}
@@ -73,23 +82,22 @@ jobs:
                   # every merge (delete_branch_on_merge, repo-wide, independent
                   # of any CLI flag), so METRICS_BRANCH is gone again on every
                   # cycle after the first successful merge. Recreate it from
-                  # main's current tip whenever it is absent, before the render
-                  # needs it to exist.
-                  if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${METRICS_BRANCH}" >/dev/null 2>&1; then
+                  # main's current tip whenever it is absent. Any other failure
+                  # of the probe stops the run.
+                  probe=0
+                  git ls-remote --exit-code origin "refs/heads/${METRICS_BRANCH}" >/dev/null || probe=$?
+                  if [[ ${probe} -eq 2 ]]; then
                       main_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
                       gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/heads/${METRICS_BRANCH}" -f sha="${main_sha}" >/dev/null
+                  elif [[ ${probe} -ne 0 ]]; then
+                      echo "::error::Could not look up the branch ${METRICS_BRANCH}."
+                      exit "${probe}"
                   fi
-
-            - name: Check out the working branch
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  ref: ${{ env.METRICS_BRANCH }}
-                  persist-credentials: false
 
             - name: Render the charts
               env:
                   GITHUB_TOKEN: ${{ github.token }}
-              run: python3 scripts/activity.py --out assets
+              run: python3 scripts/activity.py --out "${RUNNER_TEMP}/activity"
 
             - name: Commit the charts
               env:
@@ -97,28 +105,36 @@ jobs:
               run: |
                   set -euo pipefail
 
-                  if [[ -z "$(git status --porcelain -- assets)" ]]; then
-                      echo "::notice::The charts did not change."
-                      exit 0
-                  fi
+                  git fetch --depth=1 origin "refs/heads/${METRICS_BRANCH}"
+                  head=$(git rev-parse FETCH_HEAD)
 
                   # The default branch requires verified signatures and a pull
                   # request is not mergeable while one of its commits is
                   # unsigned. A commit that the GraphQL mutation creates is
                   # signed by GitHub, a commit pushed from the runner is not.
-                  # The file contents go through files, because a base64 chart
-                  # is too large for an argument of jq.
+                  # The file contents go through files to keep them off the
+                  # command line.
                   additions="${RUNNER_TEMP}/additions.jsonl"
                   : > "${additions}"
-                  for chart in assets/activity-*.svg; do
+                  for chart in "${RUNNER_TEMP}"/activity/activity-*.svg; do
+                      path="assets/${chart##*/}"
+                      published=$(git rev-parse --verify --quiet "${head}:${path}" || true)
+                      if [[ "$(git hash-object --no-filters "${chart}")" == "${published}" ]]; then
+                          continue
+                      fi
                       base64 -w0 "${chart}" > "${RUNNER_TEMP}/chart.base64"
-                      jq -n --arg path "${chart}" --rawfile contents "${RUNNER_TEMP}/chart.base64" '{path: $path, contents: $contents}' >> "${additions}"
+                      jq -n --arg path "${path}" --rawfile contents "${RUNNER_TEMP}/chart.base64" '{path: $path, contents: $contents}' >> "${additions}"
                   done
+
+                  if [[ ! -s "${additions}" ]]; then
+                      echo "::notice::The charts did not change."
+                      exit 0
+                  fi
 
                   # The DCO check reads this message, and the sign-off carries the
                   # address that the commit gets as its author from the token.
                   jq -n --slurpfile additions "${additions}" \
-                      --arg repository "${GITHUB_REPOSITORY}" --arg branch "${METRICS_BRANCH}" --arg head "$(git rev-parse HEAD)" '{
+                      --arg repository "${GITHUB_REPOSITORY}" --arg branch "${METRICS_BRANCH}" --arg head "${head}" '{
                       query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                       variables: {input: {
                           branch: {repositoryNameWithOwner: $repository, branchName: $branch},
