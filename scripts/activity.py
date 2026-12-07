@@ -83,7 +83,14 @@ class Activity:
 
 def http_get(url: str, headers: dict[str, str]) -> bytes:
     """Return the body of a GET request."""
-    request = urllib.request.Request(url, headers={"User-Agent": "profile-activity", **headers})
+    request = urllib.request.Request(url, headers={"User-Agent": "profile-activity"})
+    for name, value in headers.items():
+        # A redirect can lead to another host, which must not receive the token.
+        if name == "Authorization":
+            request.add_unredirected_header(name, value)
+        else:
+            request.add_header(name, value)
+
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read()
 

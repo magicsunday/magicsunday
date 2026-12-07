@@ -1,13 +1,16 @@
 """Tests for the activity chart renderer, run without network access."""
 from __future__ import annotations
 
+import http.server
 import importlib.util
 import io
 import json
+import os
 import re
 import signal
 import sys
 import tempfile
+import threading
 import unittest
 import xml.dom.minidom
 from contextlib import redirect_stderr
@@ -304,6 +307,45 @@ class LanguageSharesTest(unittest.TestCase):
 
     def test_no_languages_gives_no_shares(self) -> None:
         self.assertEqual([], activity.language_shares({}))
+
+
+class RedirectTest(unittest.TestCase):
+    def serve(self, handler: type[http.server.BaseHTTPRequestHandler]) -> str:
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    def test_the_token_does_not_follow_a_redirect(self) -> None:
+        received: list[str | None] = []
+
+        class Quiet(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *arguments: object) -> None:
+                return
+
+        class Target(Quiet):
+            def do_GET(self) -> None:
+                received.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"there")
+
+        target = self.serve(Target)
+
+        class Source(Quiet):
+            def do_GET(self) -> None:
+                received.append(self.headers.get("Authorization"))
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.end_headers()
+
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            body = activity.http_get(self.serve(Source), {"Authorization": "Bearer secret"})
+
+        self.assertEqual(b"there", body)
+        self.assertEqual(["Bearer secret", None], received)
 
 
 class LevelTest(unittest.TestCase):
