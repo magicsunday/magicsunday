@@ -1,6 +1,6 @@
 """Run the shell steps of the render job against a throwaway remote, with a stand-in for the GitHub CLI.
 
-The stand-in answers the calls of the steps from files and acts on the arguments it receives.
+The stand-in logs every call and answers the ones the steps depend on.
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ case "$*" in
     pr\\ list*) jq -c "${@: -1}" "${PR_LIST}" ;;
     pr\\ create*) echo "https://github.com/owner/repository/pull/9" ;;
     pr\\ view*) echo "${PR_HEAD}" ;;
-    pr\\ diff*) cat "${PR_FILES}" ;;
     pr\\ checks*--json*) echo "check" ;;
+    pr\\ checks*) [[ -z "${LATE_HEAD}" ]] || git -C "${REMOTE}" update-ref refs/heads/metrics "${LATE_HEAD}" ;;
 esac
 """
 
@@ -71,7 +71,7 @@ class RenderJobTest(unittest.TestCase):
             "GITHUB_REPOSITORY": "owner/repository",
             "GITHUB_OUTPUT": str(self.base / "output"),
             "PR_LIST": str(self.base / "pull-requests.json"),
-            "PR_FILES": str(self.base / "files"),
+            "LATE_HEAD": "",
             "PR_NUMBER": "7",
             "PR_HEAD": "0123abc",
         }
@@ -80,6 +80,7 @@ class RenderJobTest(unittest.TestCase):
         (seed / "assets").mkdir(parents=True)
         (seed / "assets" / "activity-same.svg").write_text("<svg>same</svg>")
         (seed / "assets" / "activity-changed.svg").write_text("<svg>old</svg>")
+        (seed / "README.md").write_text("Profile\n")
         self.git(seed, "init", "--quiet", "--initial-branch=main")
         self.git(seed, "add", "--all")
         self.git(seed, "commit", "--quiet", "--message=Seed")
@@ -106,13 +107,21 @@ class RenderJobTest(unittest.TestCase):
 
     def publish_on_working_branch(self, name: str, content: str) -> str:
         """Put the working branch one commit ahead of main and return its head."""
-        ahead = self.base / "ahead"
-        self.git(self.base, "clone", "--quiet", "remote.git", "ahead")
+        return self.commit_on_working_branch({f"assets/{name}": content})
+
+    def commit_on_working_branch(self, files: dict[str, str], *moves: tuple[str, str]) -> str:
+        """Replace the working branch by one commit on main with these files and renames and return its head."""
+        ahead = Path(tempfile.mkdtemp(dir=self.base))
+        self.git(self.base, "clone", "--quiet", "remote.git", str(ahead))
         self.git(ahead, "switch", "--quiet", "--create", "metrics")
-        (ahead / "assets" / name).write_text(content)
+        for source, target in moves:
+            self.git(ahead, "mv", source, target)
+        for name, content in files.items():
+            (ahead / name).parent.mkdir(parents=True, exist_ok=True)
+            (ahead / name).write_text(content)
         self.git(ahead, "add", "--all")
         self.git(ahead, "commit", "--quiet", "--message=Published")
-        self.git(self.base / "remote.git", "fetch", "--quiet", str(ahead), "metrics:metrics")
+        self.git(self.base / "remote.git", "fetch", "--quiet", str(ahead), "+metrics:metrics")
 
         return self.git(self.base / "remote.git", "rev-parse", "metrics")
 
@@ -201,21 +210,43 @@ class RenderJobTest(unittest.TestCase):
         self.assertEqual("number=9\n", self.outputs())
 
     def test_a_pull_request_of_charts_alone_is_merged_at_the_head_that_was_checked(self) -> None:
-        (self.base / "files").write_text("assets/activity-heatmap-dark.svg\nassets/activity-monthly-light.svg\n")
+        head = self.commit_on_working_branch(
+            {"assets/activity-heatmap-dark.svg": "<svg>a</svg>", "assets/activity-changed.svg": "<svg>b</svg>"}
+        )
 
         result = self.run_step("Wait for required checks and merge")
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("pr merge 7 --repo owner/repository --squash --match-head-commit 0123abc", self.calls())
+        self.assertIn(f"pr merge 7 --repo owner/repository --squash --match-head-commit {head}\n", self.calls())
+
+    def test_a_branch_that_moves_while_the_checks_run_is_merged_only_at_the_checked_head(self) -> None:
+        late = self.commit_on_working_branch({"README.md": "Taken over\n"})
+        head = self.publish_on_working_branch("activity-changed.svg", "<svg>b</svg>")
+        self.environment["LATE_HEAD"] = late
+
+        result = self.run_step("Wait for required checks and merge")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"--match-head-commit {head}\n", self.calls())
 
     def test_a_pull_request_with_another_file_is_not_merged(self) -> None:
-        for foreign in ("scripts/activity.py", ".github/workflows/activity.yml", "assets/banner-dark.svg", "assets/activity-x.svg.sh"):
-            with self.subTest(file=foreign):
-                (self.base / "files").write_text(f"assets/activity-heatmap-dark.svg\n{foreign}\n")
+        changes = {
+            "another file": ({"scripts/activity.py": "print()\n"}, ()),
+            "a workflow": ({".github/workflows/activity.yml": "name: x\n"}, ()),
+            "another asset": ({"assets/banner-dark.svg": "<svg/>"}, ()),
+            "a chart name with a suffix": ({"assets/activity-x.svg.sh": "x\n"}, ()),
+            "a chart name below another folder": ({"scripts/assets/activity-a.svg": "<svg/>"}, ()),
+            "a folder named like a chart": ({"assets/activity-a/run.svg": "<svg/>"}, ()),
+            "a file renamed to a chart name": ({}, (("README.md", "assets/activity-readme.svg"),)),
+        }
+        for name, (files, moves) in changes.items():
+            with self.subTest(change=name):
+                self.commit_on_working_branch(files, *moves)
 
                 result = self.run_step("Wait for required checks and merge")
 
                 self.assertNotEqual(0, result.returncode)
+                self.assertIn("changes more than the charts", result.stdout)
                 self.assertNotIn("pr merge", self.calls())
 
     def test_the_renderer_comes_from_the_default_branch_and_writes_outside_the_checkout(self) -> None:
@@ -223,6 +254,9 @@ class RenderJobTest(unittest.TestCase):
 
         self.assertEqual(["main"], re.findall(r"^\s+ref: (.+)$", job, flags=re.MULTILINE))
         self.assertIn('run: python3 scripts/activity.py --out "${RUNNER_TEMP}/activity"', job)
+        # The merge step needs the common history of both branches, which a shallow clone does not hold.
+        self.assertIn("fetch-depth: 0", job)
+        self.assertNotIn("--depth", job)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: main
+                  fetch-depth: 0
                   persist-credentials: false
 
             - name: Ensure working branch exists
@@ -105,7 +106,7 @@ jobs:
               run: |
                   set -euo pipefail
 
-                  git fetch --depth=1 origin "refs/heads/${METRICS_BRANCH}"
+                  git fetch origin "refs/heads/${METRICS_BRANCH}"
                   head=$(git rev-parse FETCH_HEAD)
 
                   # The default branch requires verified signatures and a pull
@@ -227,9 +228,13 @@ jobs:
                   set -euo pipefail
 
                   # The merge runs with the owner's token. The pull request may
-                  # hold the charts alone and may not move after this look.
-                  head=$(gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq .headRefOid)
-                  files=$(gh pr diff "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --name-only)
+                  # hold the charts alone and may not move after this look. Both
+                  # names of a renamed file count, so renames are not detected.
+                  git fetch origin refs/heads/main
+                  base=$(git rev-parse FETCH_HEAD)
+                  git fetch origin "refs/heads/${METRICS_BRANCH}"
+                  head=$(git rev-parse FETCH_HEAD)
+                  files=$(git diff --no-renames --name-only "${base}...${head}")
                   foreign=$(grep -vE '^assets/activity-[a-z-]+\.svg$' <<<"${files}" || true)
                   if [[ -n "${foreign}" ]]; then
                       echo "::error::PR #${PR_NUMBER} changes more than the charts, so it is not merged."
